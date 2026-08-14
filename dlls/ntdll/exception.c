@@ -325,6 +325,41 @@ EXCEPTION_DISPOSITION WINAPI user_callback_handler( EXCEPTION_RECORD *record, vo
 #else
 
 /*******************************************************************
+ *		callback_exception_filter
+ *
+ * By default a fault raised inside a kernel callback is swallowed here (see
+ * dispatch_user_callback below).  A software CPU/subsystem that establishes its
+ * own outer SEH frame around a callback and reflects faults back to its guest
+ * (for example the winevdm 16-bit emulator) needs the opposite: the fault must
+ * be allowed to propagate so its handler runs.  Under the new wow64 the swallow
+ * additionally livelocks such a subsystem, because the unwind cannot cross the
+ * kernel-callback boundary.
+ *
+ * The faulting context alone cannot reliably distinguish such a subsystem from
+ * ordinary in-process code (on macOS the 32-bit code selector is itself an LDT
+ * entry, so a CS-based test does not discriminate).  The behaviour is therefore
+ * opt-in via the WINE_16BIT_COMPAT environment variable: when it is unset the
+ * original catch-all is reproduced exactly, so nothing changes for normal
+ * processes; a 16-bit translator sets it for its own prefix.
+ */
+static LONG CALLBACK callback_exception_filter( EXCEPTION_POINTERS *eptr )
+{
+    static int reflect = -1;
+
+    if (reflect < 0)
+    {
+        WCHAR buf[8];
+        UNICODE_STRING name, val;
+        RtlInitUnicodeString( &name, L"WINE_16BIT_COMPAT" );
+        val.Buffer = buf;
+        val.MaximumLength = sizeof(buf);
+        reflect = (RtlQueryEnvironmentVariable_U( NULL, &name, &val ) != STATUS_VARIABLE_NOT_FOUND);
+    }
+    if (reflect) return EXCEPTION_CONTINUE_SEARCH;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/*******************************************************************
  *		dispatch_user_callback
  *
  * Implementation of KiUserCallbackDispatcher.
@@ -338,7 +373,7 @@ NTSTATUS WINAPI dispatch_user_callback( void *args, ULONG len, ULONG id )
         KERNEL_CALLBACK_PROC func = NtCurrentTeb()->Peb->KernelCallbackTable[id];
         status = func( args, len );
     }
-    __EXCEPT_ALL
+    __EXCEPT( callback_exception_filter )
     {
         status = GetExceptionCode();
         ERR( "ignoring exception %lx\n", status );
