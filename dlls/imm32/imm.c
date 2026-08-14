@@ -251,7 +251,16 @@ static DWORD convert_candidatelist_AtoW(
 
 static struct coinit_spy *get_thread_coinit_spy(void)
 {
-    return (struct coinit_spy *)(UINT_PTR)NtUserGetThreadInfo()->client_imm;
+    struct coinit_spy *spy = (struct coinit_spy *)(UINT_PTR)NtUserGetThreadInfo()->client_imm;
+
+    /* client_imm holds a pointer to a heap-allocated coinit_spy, or 0 when none
+     * has been created for this thread yet.  A thread that entered imm32 through
+     * an unusual path (e.g. a 16-bit subsystem such as winevdm that reuses the
+     * TEB thread-info block) can leave a small non-pointer value here; treat any
+     * value below the lowest possible heap address as "none" so imm_coinit_thread
+     * allocates a fresh spy instead of dereferencing garbage. */
+    if ((UINT_PTR)spy < 0x10000) return NULL;
+    return spy;
 }
 
 static void imm_couninit_thread(BOOL cleanup)
