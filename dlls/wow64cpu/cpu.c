@@ -183,6 +183,15 @@ __ASM_GLOBAL_FUNC( syscall_32to64,
                    "movl %esi,0xa0(%r13)\n\t"   /* context->Esi */
                    "movl %ebx,0xa4(%r13)\n\t"   /* context->Ebx */
                    "movl %ebp,0xb4(%r13)\n\t"   /* context->Ebp */
+                   /* Save the caller's data selectors so the fast return path can
+                    * restore them.  For flat 32-bit code these are always 0x2b and
+                    * a no-op, but 32-bit code that installed non-flat ds/es/fs (for
+                    * example a 16-bit subsystem running with LDT selectors) must
+                    * keep its real selectors across the 64-bit excursion, otherwise
+                    * they are left flat and the next segment-relative access faults. */
+                   "mov %ds,0x98(%r13)\n\t"     /* context->SegDs */
+                   "mov %es,0x94(%r13)\n\t"     /* context->SegEs */
+                   "mov %fs,0x90(%r13)\n\t"     /* context->SegFs */
                    "movl (%r14),%edx\n\t"
                    "movl %edx,0xb8(%r13)\n\t"   /* context->Eip */
                    "movl cs32_sel(%rip),%edx\n\t"
@@ -204,6 +213,11 @@ __ASM_GLOBAL_FUNC( syscall_32to64,
                    "movl 0xb4(%r13),%ebp\n\t"   /* context->Ebp */
                    "btrl $0,-4(%r13)\n\t"       /* cpu->Flags & WOW64_CPURESERVED_FLAG_RESET_STATE */
                    "jc .Lsyscall_32to64_return\n\t"
+                   /* restore the data selectors saved on entry so non-flat
+                    * ds/es/fs (e.g. 16-bit LDT selectors) survive the excursion. */
+                   "mov 0x98(%r13),%ds\n\t"     /* context->SegDs */
+                   "mov 0x94(%r13),%es\n\t"     /* context->SegEs */
+                   "mov 0x90(%r13),%fs\n\t"     /* context->SegFs */
                    "movl 0xb8(%r13),%edx\n\t"   /* context->Eip */
                    "movl %edx,(%rsp)\n\t"
                    "movl 0xbc(%r13),%edx\n\t"   /* context->SegCs */
@@ -217,8 +231,12 @@ __ASM_GLOBAL_FUNC( syscall_32to64,
                    "movl 0xac(%r13),%ecx\n\t"   /* context->Ecx */
                    "movl 0xc8(%r13),%eax\n\t"   /* context->SegSs */
                    "movq %rax,0x20(%rsp)\n\t"
-                   "mov %ax,%ds\n\t"
-                   "mov %ax,%es\n\t"
+                   /* restore ds/es from their own context fields rather than from
+                    * SegSs: for flat 32-bit ds==es==ss so this is equivalent, but
+                    * non-flat ds/es (16-bit LDT selectors) must be preserved across
+                    * the return, not overwritten with the stack selector. */
+                   "mov 0x98(%r13),%ds\n\t"     /* context->SegDs */
+                   "mov 0x94(%r13),%es\n\t"     /* context->SegEs */
                    "mov 0x90(%r13),%fs\n\t"     /* context->SegFs */
                    "movl 0xc4(%r13),%eax\n\t"   /* context->Esp */
                    "movq %rax,0x18(%rsp)\n\t"
@@ -251,6 +269,10 @@ __ASM_GLOBAL_FUNC( unix_call_32to64,
                    "movl %esi,0xa0(%r13)\n\t"   /* context->Esi */
                    "movl %ebx,0xa4(%r13)\n\t"   /* context->Ebx */
                    "movl %ebp,0xb4(%r13)\n\t"   /* context->Ebp */
+                   /* save data selectors, see syscall_32to64 */
+                   "mov %ds,0x98(%r13)\n\t"     /* context->SegDs */
+                   "mov %es,0x94(%r13)\n\t"     /* context->SegEs */
+                   "mov %fs,0x90(%r13)\n\t"     /* context->SegFs */
                    "movl (%r14),%edx\n\t"
                    "movl %edx,0xb8(%r13)\n\t"   /* context->Eip */
                    "movl cs32_sel(%rip),%edx\n\t"
@@ -264,6 +286,10 @@ __ASM_GLOBAL_FUNC( unix_call_32to64,
                    "movl %eax,0xb0(%r13)\n\t"   /* context->Eax */
                    "btrl $0,-4(%r13)\n\t"       /* cpu->Flags & WOW64_CPURESERVED_FLAG_RESET_STATE */
                    "jc .Lsyscall_32to64_return\n\t"
+                   /* restore the data selectors saved on entry, see syscall_32to64 */
+                   "mov 0x98(%r13),%ds\n\t"     /* context->SegDs */
+                   "mov 0x94(%r13),%es\n\t"     /* context->SegEs */
+                   "mov 0x90(%r13),%fs\n\t"     /* context->SegFs */
                    "movl 0xb8(%r13),%edx\n\t"   /* context->Eip */
                    "movl %edx,(%rsp)\n\t"
                    "movl 0xbc(%r13),%edx\n\t"   /* context->SegCs */
