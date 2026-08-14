@@ -381,6 +381,11 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
     CGImageRef colorImage;
     CGImageRef shapeImage;
 
+    /* coalesce surface presents to drop the white WM_ERASEBKGND inter-frame,
+       see macdrv_window_set_color_image. */
+    CGRect pendingDirtyRect;
+    BOOL presentScheduled;
+
     NSMutableArray* glContexts;
     NSMutableArray* pendingGlContexts;
     BOOL _everHadGLContext;
@@ -509,12 +514,14 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
             [self setWantsLayer:YES];
             [self setLayerRetinaProperties:retina_on];
             [self setAutoresizesSubviews:NO];
+            pendingDirtyRect = CGRectNull;
         }
         return self;
     }
 
     - (void) dealloc
     {
+        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(coalescedPresent) object:nil];
         [markedText release];
         [glContexts release];
         [pendingGlContexts release];
@@ -522,6 +529,24 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
         CGImageRelease(colorImage);
         CGImageRelease(shapeImage);
         [super dealloc];
+    }
+
+    /* coalesced-present accessors + deferred fire, see
+       macdrv_window_set_color_image. */
+    - (BOOL) presentScheduled { return presentScheduled; }
+    - (void) setPresentScheduled:(BOOL)v { presentScheduled = v; }
+    - (void) accumulatePendingDirty:(CGRect)r
+    {
+        /* CGRectIsEmpty() is true for both CGRectNull and a zero-inited rect, so
+           a fresh accumulate never unions in the {0,0} origin. */
+        pendingDirtyRect = CGRectIsEmpty(pendingDirtyRect) ? r : CGRectUnion(pendingDirtyRect, r);
+    }
+    - (void) coalescedPresent
+    {
+        presentScheduled = NO;
+        if (!CGRectIsEmpty(pendingDirtyRect))
+            [self setNeedsDisplayInRect:NSRectFromCGRect(pendingDirtyRect)];
+        pendingDirtyRect = CGRectNull;
     }
 
     - (BOOL) isFlipped
@@ -3627,10 +3652,38 @@ void macdrv_window_set_color_image(macdrv_window w, CGImageRef image, CGRect rec
 
     OnMainThreadAsync(^{
         WineContentView *view = [window contentView];
+        /* MACDRV_COALESCE=<ms> defers presents so that a white WM_ERASEBKGND
+           flush and the content flush that follows within the same window
+           collapse into a single present (the latest full-surface image wins),
+           killing the white inter-frame flash.  0/unset = original behaviour. */
+        static int coalesce_ms = -1;
+        if (coalesce_ms < 0)
+        {
+            const char *e = getenv("MACDRV_COALESCE");
+            coalesce_ms = e ? atoi(e) : 0;
+            if (coalesce_ms < 0) coalesce_ms = 0;
+        }
 
         [view setColorImage:image];
         [view setSurfaceRect:cgrect_mac_from_win(rect)];
-        [view setNeedsDisplayInRect:NSRectFromCGRect(cgrect_mac_from_win(dirty))];
+
+        if (coalesce_ms > 0)
+        {
+            [view accumulatePendingDirty:cgrect_mac_from_win(dirty)];
+            if (![view presentScheduled])
+            {
+                [view setPresentScheduled:YES];
+                /* schedule in the common modes so the deferred present still
+                   fires while a menu is tracking or a modal dialog runs;
+                   otherwise it starves and the window appears frozen. */
+                [view performSelector:@selector(coalescedPresent)
+                           withObject:nil
+                           afterDelay:coalesce_ms / 1000.0
+                              inModes:@[NSRunLoopCommonModes]];
+            }
+        }
+        else
+            [view setNeedsDisplayInRect:NSRectFromCGRect(cgrect_mac_from_win(dirty))];
 
         CGImageRelease(image);
     });
